@@ -51,8 +51,10 @@ enum Act {
     MenuHead, // the menu's header when the caller gave it an action (#713)
     CalPrev,
     CalNext,
-    CalToday,
+    CalHead,
     CalDay(i32), // a day of the shown month: the reminders below are for it
+    CalMonth(i32),
+    CalYear(i32),
     RemAdd,
     RemDel(usize), // the picked day's reminder, by row
     Note(u32), // dismiss this notification
@@ -149,6 +151,7 @@ thread_local! {
     static FH: Cell<HWND> = const { Cell::new(null_mut()) };
     static DEACT: Cell<(Option<Kind>, u64)> = const { Cell::new((None, 0)) }; // panel closed by losing focus, and when
     static CAL: Cell<(i32, i32)> = const { Cell::new((2026, 1)) };
+    static CAL_VIEW: Cell<u8> = const { Cell::new(0) }; // 0 days, 1 months, 2 years
     static SELDAY: Cell<(i32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // the day clicked in the month; 0 = today
     static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
     static REM_PAST: Cell<bool> = const { Cell::new(false) }; // the last Add was refused: that time has passed
@@ -448,13 +451,28 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Cal => {
-            let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
+            let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalHead)];
             let (y, m) = CAL.get();
-            let (first, dim) = cal_grid(y, m);
-            v.extend((1..=dim).map(|d| {
-                let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
-                (r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row), Act::CalDay(d))
-            }));
+            match CAL_VIEW.get() {
+                1 => v.extend((1..=12).map(|mo| {
+                    let (col, row) = ((mo - 1) % 3, (mo - 1) / 3);
+                    (r(18 + 100 * col, 64 + 66 * row, 112 + 100 * col, 120 + 66 * row), Act::CalMonth(mo))
+                })),
+                2 => {
+                    let base = (y / 10) * 10 - 1;
+                    v.extend((0..12).map(|i| {
+                        let (col, row) = (i % 3, i / 3);
+                        (r(18 + 100 * col, 64 + 66 * row, 112 + 100 * col, 120 + 66 * row), Act::CalYear(base + i))
+                    }));
+                }
+                _ => {
+                    let (first, dim) = cal_grid(y, m);
+                    v.extend((1..=dim).map(|d| {
+                        let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
+                        (r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row), Act::CalDay(d))
+                    }));
+                }
+            }
             v.push((rem_add(w), Act::RemAdd));
             v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
             if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
@@ -810,7 +828,10 @@ pub fn toggle(k: Kind) {
                 read_volume();
                 crate::quick::refresh();
             }
-            Kind::Cal => crate::notif::refresh(),
+            Kind::Cal => {
+                CAL_VIEW.set(0);
+                crate::notif::refresh();
+            }
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 let empty = APPS.lock().unwrap().is_empty();
@@ -1064,18 +1085,35 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::CalPrev | Act::CalNext => {
+            let step = if a == Act::CalNext { 1 } else { -1 };
             let (mut y, mut m) = CAL.get();
-            m += if a == Act::CalNext { 1 } else { -1 };
-            (y, m) = if m < 1 { (y - 1, 12) } else if m > 12 { (y + 1, 1) } else { (y, m) };
+            match CAL_VIEW.get() {
+                1 => y += step,
+                2 => y += step * 10,
+                _ => {
+                    m += step;
+                    (y, m) = if m < 1 { (y - 1, 12) } else if m > 12 { (y + 1, 1) } else { (y, m) };
+                }
+            }
             CAL.set((y, m));
         }
         Act::Note(id) => crate::notif::dismiss(id),
         Act::NoteOpen(id) => crate::notif::open(id),
         Act::NoteClear => crate::notif::clear(),
-        Act::CalToday => {
-            let t = display_now();
-            CAL.set((t.wYear as i32, t.wMonth as i32));
-            SELDAY.set((0, 0, 0));
+        Act::CalHead => {
+            CAL_VIEW.set(match CAL_VIEW.get() {
+                0 => 1,
+                1 => 2,
+                _ => 0,
+            });
+        }
+        Act::CalMonth(mo) => {
+            CAL.set((CAL.get().0, mo));
+            CAL_VIEW.set(0);
+        }
+        Act::CalYear(yr) => {
+            CAL.set((yr, CAL.get().1));
+            CAL_VIEW.set(1);
         }
         Act::CalDay(d) => {
             let (y, m) = CAL.get();

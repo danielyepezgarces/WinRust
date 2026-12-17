@@ -148,19 +148,61 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
-        let (y, m) = CAL.get();
-        SelectObject(dc, f_title);
-        text(dc, &month_title(y, m), r(16, 10, w - 100, 42), pal().text, DT_LEFT);
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E70E}", r(w - 84, 10, w - 52, 42), pal().text, DT_CENTER);
-        text(dc, "\u{E70D}", r(w - 48, 10, w - 16, 42), pal().text, DT_CENTER);
+    let (y, m) = CAL.get();
+    let view = CAL_VIEW.get();
+    let base = (y / 10) * 10 - 1;
+    let head = r(16, 10, w - 100, 42);
+    g(Act::CalHead, head, pal().bg, mix(pal().bg, pal().text, 0.07), sc(8));
+    let title = match view {
+        1 => y.to_string(),
+        2 => format!("{}-{}", base + 1, base + 10),
+        _ => month_title(y, m),
+    };
+    SelectObject(dc, f_title);
+    text(dc, &title, r(20, 10, w - 100, 42), pal().text, DT_LEFT);
+    SelectObject(dc, f_glyph);
+    text(dc, "\u{E70E}", r(w - 84, 10, w - 52, 42), pal().text, DT_CENTER);
+    text(dc, "\u{E70D}", r(w - 48, 10, w - 16, 42), pal().text, DT_CENTER);
+    let n = crate::rem::now();
+    let picked = pick_day();
+    if view == 1 {
+        SelectObject(dc, f_small);
+        for mo in 1..=12 {
+            let (col, row) = ((mo - 1) % 3, (mo - 1) / 3);
+            let cell = r(18 + 100 * col, 64 + 66 * row, 112 + 100 * col, 120 + 66 * row);
+            let cur = (n.0, n.1) == (y, mo);
+            if cur {
+                fill(dc, cell, pal().accent, sc(12));
+            } else if m == mo {
+                fill(dc, cell, mix(pal().bg, pal().text, 0.14), sc(12));
+            } else {
+                g(Act::CalMonth(mo), cell, pal().bg, mix(pal().bg, pal().text, 0.07), sc(12));
+            }
+            text(dc, month_name(mo), cell, if cur { pal().bg } else { pal().text }, DT_CENTER);
+        }
+    } else if view == 2 {
+        SelectObject(dc, f_txt);
+        for i in 0..12 {
+            let yr = base + i;
+            let (col, row) = (i % 3, i / 3);
+            let cell = r(18 + 100 * col, 64 + 66 * row, 112 + 100 * col, 120 + 66 * row);
+            let cur = n.0 == yr;
+            if cur {
+                fill(dc, cell, pal().accent, sc(12));
+            } else if y == yr {
+                fill(dc, cell, mix(pal().bg, pal().text, 0.14), sc(12));
+            } else {
+                g(Act::CalYear(yr), cell, pal().bg, mix(pal().bg, pal().text, 0.07), sc(12));
+            }
+            let fg = if cur { pal().bg } else if i == 0 || i == 11 { pal().dim } else { pal().text };
+            text(dc, &yr.to_string(), cell, fg, DT_CENTER);
+        }
+    } else {
         SelectObject(dc, f_small);
         for (i, d) in weekday_initials().iter().enumerate() {
             text(dc, d, r(18 + 42 * i as i32, 54, 60 + 42 * i as i32, 78), pal().dim, DT_CENTER);
         }
         let (first, dim) = cal_grid(y, m);
-        let n = crate::rem::now();
-        let picked = pick_day();
         SelectObject(dc, f_txt);
         for d in 1..=dim {
             let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
@@ -179,6 +221,7 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
                 fill(dc, RECT { left: cx - sc(2), top: by, right: cx + sc(2), bottom: by + sc(4) }, if today { pal().bg } else { pal().accent }, sc(4));
             }
         }
+    }
         // reminders for the picked day
         fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);
         SelectObject(dc, f_semi);
